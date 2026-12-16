@@ -1,0 +1,16 @@
+{
+  "name": "hunter-city-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hunter City: kody serwerow (4 cyfry -> IP:port) i konta graczy",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "pg": "^8.11.3"
+  }
+}
