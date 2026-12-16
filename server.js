@@ -10,7 +10,7 @@ const net = require('net');
 const PORT = process.env.PORT || 10000;
 const HOST_TTL_MS = 120 * 1000;           // host bez heartbeatu przez 2 min znika z listy
 const CODE_KEEP_MS = 15 * 60 * 1000;      // ten sam host moze odzyskac swoj kod przez 15 min
-const VERSION = 'hc-api-2';
+const VERSION = 'hc-api-3';
 
 // ---------------------------------------------------------------- baza (Postgres) albo pamiec
 let pool = null;
@@ -58,6 +58,8 @@ function clientIp(req) {
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
   return ip;
 }
+// host polaczony z serwerem kodow przez IPv6: gra podaje swoje publiczne IPv4 (api.ipify.org / UPnP), bo gra laczy sie po IPv4
+function hostIp(ip, b) { return isIPv4(ip) ? ip : ((b && isIPv4(b.ip4) && !isPrivate(b.ip4)) ? b.ip4 : ip); }
 function send(res, code, obj) {
   const b = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
@@ -147,18 +149,19 @@ async function route(req, res) {
     if (!code) return send(res, 503, { error: 'Brak wolnych kodów.' });
     const lanIps = (Array.isArray(b.lanIps) ? b.lanIps : []).filter(isIPv4).slice(0, 6);
     const old = hosts.get(code);
-    const h = { code, secret, ip, port, lanIps, name: String(b.name || '').slice(0, 40), hostNick: String(b.hostNick || '').slice(0, 16), players: parseInt(b.players) || 1, maxPlayers: parseInt(b.maxPlayers) || 16, version: String(b.version || '').slice(0, 24), created: old ? old.created : Date.now(), seen: Date.now(), reachable: null, tunnel: validTunnel(b.tunnel), tunnelReachable: null };
+    const hip = hostIp(ip, b);
+    const h = { code, secret, ip: hip, port, lanIps, name: String(b.name || '').slice(0, 40), hostNick: String(b.hostNick || '').slice(0, 16), players: parseInt(b.players) || 1, maxPlayers: parseInt(b.maxPlayers) || 16, version: String(b.version || '').slice(0, 24), created: old ? old.created : Date.now(), seen: Date.now(), reachable: null, tunnel: validTunnel(b.tunnel), tunnelReachable: null };
     hosts.set(code, h);
-    [h.reachable, h.tunnelReachable] = await Promise.all([probe(ip, port), probeTunnel(h.tunnel)]);
-    console.log('[host] ' + code + ' ' + ip + ':' + port + ' reachable=' + h.reachable);
-    return send(res, 200, { code, secret, publicIp: ip, port, reachable: h.reachable, tunnel: h.tunnel, tunnelReachable: h.tunnelReachable, ipIsPrivate: isPrivate(ip) });
+    [h.reachable, h.tunnelReachable] = await Promise.all([probe(hip, port), probeTunnel(h.tunnel)]);
+    console.log('[host] ' + code + ' ' + hip + ':' + port + ' reachable=' + h.reachable);
+    return send(res, 200, { code, secret, publicIp: hip, port, reachable: h.reachable, tunnel: h.tunnel, tunnelReachable: h.tunnelReachable, ipIsPrivate: isPrivate(hip) });
   }
   if (p === '/api/heartbeat' && req.method === 'POST') {
     const b = await body(req); if (!b) return send(res, 400, { error: 'zły JSON' });
     const h = hosts.get(String(b.code || ''));
     if (!h || h.secret !== b.secret) return send(res, 404, { error: 'Nieznany kod - zarejestruj ponownie.' });
     h.seen = Date.now(); h.players = parseInt(b.players) || h.players;
-    if (h.ip !== ip) { h.ip = ip; h.reachable = null; }
+    { const hip = hostIp(ip, b); if (h.ip !== hip) { h.ip = hip; h.reachable = null; } }
     if (b.tunnel !== undefined) { const t = validTunnel(b.tunnel); if (t !== h.tunnel) { h.tunnel = t; h.tunnelReachable = null; } }
     if (b.recheck || h.reachable === null) h.reachable = await probe(h.ip, h.port);
     if (h.tunnel && (b.recheck || h.tunnelReachable === null)) h.tunnelReachable = await probeTunnel(h.tunnel);
