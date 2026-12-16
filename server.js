@@ -10,7 +10,7 @@ const net = require('net');
 const PORT = process.env.PORT || 10000;
 const HOST_TTL_MS = 120 * 1000;           // host bez heartbeatu przez 2 min znika z listy
 const CODE_KEEP_MS = 15 * 60 * 1000;      // ten sam host moze odzyskac swoj kod przez 15 min
-const VERSION = 'hc-api-1';
+const VERSION = 'hc-api-2';
 
 // ---------------------------------------------------------------- baza (Postgres) albo pamiec
 let pool = null;
@@ -105,11 +105,25 @@ function probe(ip, port, ms = 3500) {
     s.on('connect', () => done(true)); s.on('timeout', () => done(false)); s.on('error', () => done(false));
   });
 }
+const dns = require('dns').promises;
+function validTunnel(t) { t = String(t || '').trim(); return /^[A-Za-z0-9.\-]{3,90}:\d{1,5}$/.test(t) ? t : ''; }
+async function probeTunnel(t, ms = 3500) {
+  if (!t) return null;
+  const i = t.lastIndexOf(':'); const host = t.slice(0, i), port = parseInt(t.slice(i + 1));
+  try { const a = isIPv4(host) ? host : (await dns.lookup(host, { family: 4 })).address; if (isPrivate(a)) return false; return await probe(a, port, ms); } catch (e) { return false; }
+}
+function addrs(h) {
+  // kolejnosc prob u dolaczajacego: LAN (gdy ta sama siec) -> publiczne IP:port -> tunel
+  const out = [];
+  out.push({ kind: 'public', addr: h.ip + ':' + h.port, reachable: h.reachable });
+  if (h.tunnel) out.push({ kind: 'tunnel', addr: h.tunnel, reachable: h.tunnelReachable });
+  return out;
+}
 function listHost(h) {
-  return { code: h.code, name: h.name, hostNick: h.hostNick, players: h.players, maxPlayers: h.maxPlayers, version: h.version, reachable: h.reachable };
+  return { code: h.code, name: h.name, hostNick: h.hostNick, players: h.players, maxPlayers: h.maxPlayers, version: h.version, reachable: h.reachable || !!h.tunnelReachable };
 }
 function pubHost(h, reqIp) {
-  return { code: h.code, ip: h.ip, port: h.port, lanIps: h.lanIps, sameNetwork: reqIp === h.ip, name: h.name, hostNick: h.hostNick, players: h.players, maxPlayers: h.maxPlayers, version: h.version, reachable: h.reachable, ageS: Math.round((Date.now() - h.created) / 1000) };
+  return { code: h.code, ip: h.ip, port: h.port, lanIps: h.lanIps, sameNetwork: reqIp === h.ip, name: h.name, hostNick: h.hostNick, players: h.players, maxPlayers: h.maxPlayers, version: h.version, reachable: h.reachable, tunnel: h.tunnel || '', tunnelReachable: h.tunnelReachable, addrs: addrs(h), ageS: Math.round((Date.now() - h.created) / 1000) };
 }
 
 async function route(req, res) {
@@ -133,11 +147,11 @@ async function route(req, res) {
     if (!code) return send(res, 503, { error: 'Brak wolnych kodów.' });
     const lanIps = (Array.isArray(b.lanIps) ? b.lanIps : []).filter(isIPv4).slice(0, 6);
     const old = hosts.get(code);
-    const h = { code, secret, ip, port, lanIps, name: String(b.name || '').slice(0, 40), hostNick: String(b.hostNick || '').slice(0, 16), players: parseInt(b.players) || 1, maxPlayers: parseInt(b.maxPlayers) || 16, version: String(b.version || '').slice(0, 24), created: old ? old.created : Date.now(), seen: Date.now(), reachable: null };
+    const h = { code, secret, ip, port, lanIps, name: String(b.name || '').slice(0, 40), hostNick: String(b.hostNick || '').slice(0, 16), players: parseInt(b.players) || 1, maxPlayers: parseInt(b.maxPlayers) || 16, version: String(b.version || '').slice(0, 24), created: old ? old.created : Date.now(), seen: Date.now(), reachable: null, tunnel: validTunnel(b.tunnel), tunnelReachable: null };
     hosts.set(code, h);
-    h.reachable = await probe(ip, port);
+    [h.reachable, h.tunnelReachable] = await Promise.all([probe(ip, port), probeTunnel(h.tunnel)]);
     console.log('[host] ' + code + ' ' + ip + ':' + port + ' reachable=' + h.reachable);
-    return send(res, 200, { code, secret, publicIp: ip, port, reachable: h.reachable, ipIsPrivate: isPrivate(ip) });
+    return send(res, 200, { code, secret, publicIp: ip, port, reachable: h.reachable, tunnel: h.tunnel, tunnelReachable: h.tunnelReachable, ipIsPrivate: isPrivate(ip) });
   }
   if (p === '/api/heartbeat' && req.method === 'POST') {
     const b = await body(req); if (!b) return send(res, 400, { error: 'zły JSON' });
@@ -145,8 +159,10 @@ async function route(req, res) {
     if (!h || h.secret !== b.secret) return send(res, 404, { error: 'Nieznany kod - zarejestruj ponownie.' });
     h.seen = Date.now(); h.players = parseInt(b.players) || h.players;
     if (h.ip !== ip) { h.ip = ip; h.reachable = null; }
+    if (b.tunnel !== undefined) { const t = validTunnel(b.tunnel); if (t !== h.tunnel) { h.tunnel = t; h.tunnelReachable = null; } }
     if (b.recheck || h.reachable === null) h.reachable = await probe(h.ip, h.port);
-    return send(res, 200, { ok: true, code: h.code, publicIp: h.ip, reachable: h.reachable });
+    if (h.tunnel && (b.recheck || h.tunnelReachable === null)) h.tunnelReachable = await probeTunnel(h.tunnel);
+    return send(res, 200, { ok: true, code: h.code, publicIp: h.ip, reachable: h.reachable, tunnel: h.tunnel, tunnelReachable: h.tunnelReachable });
   }
   if (p === '/api/unhost' && req.method === 'POST') {
     const b = await body(req) || {};
