@@ -10,7 +10,7 @@ const net = require('net');
 const PORT = process.env.PORT || 10000;
 const HOST_TTL_MS = 120 * 1000;           // host bez heartbeatu przez 2 min znika z listy
 const CODE_KEEP_MS = 15 * 60 * 1000;      // ten sam host moze odzyskac swoj kod przez 15 min
-const VERSION = 'hc-api-3';
+const VERSION = 'hc-api-4';
 
 // ---------------------------------------------------------------- baza (Postgres) albo pamiec
 let pool = null;
@@ -226,6 +226,9 @@ function cleanProfile(p) {
   const st = (p.stats && typeof p.stats === 'object') ? p.stats : {};
   out.stats = {};
   for (const k of ['kills', 'pvpKills', 'deaths', 'nights', 'playSec', 'bestMin', 'eggs']) { const v = Number(st[k]); if (Number.isFinite(v) && v >= 0) out.stats[k] = Math.min(Math.floor(v), 1e9); }
+  // FAZA 3: portfel
+  const m = Number(p.money); if (Number.isFinite(m) && m >= 0) out.money = Math.min(Math.floor(m), 9999999);
+  const u = Number(p.upgrades); if (Number.isFinite(u) && u >= 0) out.upgrades = Math.floor(u) & 15;
   return out;
 }
 
