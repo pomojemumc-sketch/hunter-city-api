@@ -10,7 +10,7 @@ const net = require('net');
 const PORT = process.env.PORT || 10000;
 const HOST_TTL_MS = 120 * 1000;           // host bez heartbeatu przez 2 min znika z listy
 const CODE_KEEP_MS = 15 * 60 * 1000;      // ten sam host moze odzyskac swoj kod przez 15 min
-const VERSION = 'hc-api-5';
+const VERSION = 'hc-api-6';
 
 // ---------------------------------------------------------------- baza (Postgres) albo pamiec
 let pool = null;
@@ -230,6 +230,8 @@ function cleanProfile(p) {
   const m = Number(p.money); if (Number.isFinite(m) && m >= 0) out.money = Math.min(Math.floor(m), 9999999);
   const u = Number(p.upgrades); if (Number.isFinite(u) && u >= 0) out.upgrades = Math.floor(u) & 15;
   const g = Number(p.garage); if (Number.isFinite(g) && g >= 0) out.garage = Math.floor(g) & 0xFFFFF;   // FAZA 4: pojazdy + tuning
+  const ac = Number(p.ach); if (Number.isFinite(ac) && ac >= 0) out.ach = Math.floor(ac) & 0xFFFF;   // FAZA 5: osiagniecia
+  const mi = Number(p.missions); if (Number.isFinite(mi) && mi >= 0) out.missions = Math.min(999999, Math.floor(mi));   // FAZA 5: wykonane misje
   return out;
 }
 
